@@ -115,8 +115,8 @@
       <div class="home-main">
         <section class="hcard task-card">${taskCard}</section>
         ${lastGame
-          ? `<button class="bigtile" style="--c:${CATS[lastGame.cat].color}" data-act="play" data-arg="${lastGame.id}:${Levels.unlocked(u, lastGame.id)}">
-               <span class="bt-ic">${lastGame.icon}</span><span class="bt-tx"><small>להמשיך לשחק</small><b>${lastGame.name} · רמה ${Levels.unlocked(u, lastGame.id)}</b></span><span class="bt-go">▶</span></button>`
+          ? `<button class="bigtile" style="--c:${CATS[lastGame.cat].color}" data-act="play" data-arg="${lastGame.id}:${Levels.next(u, lastGame.id)}">
+               <span class="bt-ic">${lastGame.icon}</span><span class="bt-tx"><small>להמשיך לשחק</small><b>${lastGame.name} · רמה ${Levels.next(u, lastGame.id)}</b></span><span class="bt-go">▶</span></button>`
           : `<button class="bigtile" style="--c:var(--good)" data-act="tab" data-arg="games">
                <span class="bt-ic">🎮</span><span class="bt-tx"><small>בואו נתחיל</small><b>בחרו משחק</b></span><span class="bt-go">▶</span></button>`}
         <button class="bigtile" style="--c:${CATS[weak].color}" data-act="cat" data-arg="${weak}">
@@ -159,15 +159,15 @@
   // ---------- Level select (one screen) ----------
   function showGame(id) {
     const u = Store.user(), g = Games.byId[id], b = Levels.bests(u, id);
-    const unl = Levels.unlocked(u, id, b), passed = Levels.passed(u, id, b);
+    const unl = Levels.unlocked(u, id, b), nxt = Levels.next(u, id);
     go(`
       <div class="topline">${backBtn("cat", g.cat, CATS[g.cat].name)}<h1 class="title sm">${g.icon} ${g.name}</h1><button class="infobtn" data-act="info" data-arg="${id}" aria-label="איך משחקים">ℹ️ <span>איך משחקים</span></button></div>
-      <button class="btn big-play" data-act="play" data-arg="${id}:${unl}">▶ ${passed ? "המשך לרמה" : "התחלה ברמה"} ${unl}</button>
-      <p class="sub small">עברתם ${passed} מתוך ${MAX_LEVEL} רמות · רמה חדשה נפתחת ב-${PASS_SCORE} נקודות</p>
+      <button class="btn big-play" data-act="play" data-arg="${id}:${nxt}">▶ ${!b.some((s) => s !== null) ? "התחלה ברמה" : nxt < unl ? "לחזק ברמה" : "המשך לרמה"} ${nxt}</button>
+      <p class="sub small">100 – קופצים שתי רמות · 80 ומעלה – לרמה הבאה · ${STAY}–79 – מתאמנים באותה רמה</p>
       <div class="levels-fill">
         ${Array.from({ length: MAX_LEVEL }, (_, i) => i + 1).map((l) => l > unl
           ? `<button class="lvl locked" disabled aria-label="רמה ${l} נעולה"><b>${l}</b><small>🔒</small></button>`
-          : `<button class="lvl ${l === unl ? "cur" : ""} ${b[l] !== null && b[l] >= PASS_SCORE ? "passed" : ""}" data-act="play" data-arg="${id}:${l}"><b>${l}</b><small>${b[l] === null ? "&nbsp;" : starStr(b[l])}</small></button>`).join("")}
+          : `<button class="lvl ${l === nxt ? "cur" : ""} ${b[l] !== null && b[l] >= ADVANCE ? "passed" : ""}" data-act="play" data-arg="${id}:${l}"><b>${l}</b><small>${b[l] === null ? "&nbsp;" : starStr(b[l])}</small></button>`).join("")}
       </div>`, { tab: "games" });
     u.seen = u.seen || {};
     if (!u.seen[id]) { u.seen[id] = 1; Store.save(); Actions.info(id); }
@@ -217,18 +217,21 @@
 
   // ---------- Result (one screen) ----------
   function showResult(g, level, r, stats, prevBest, newly, allDone, opened) {
-    const passed = r.s >= PASS_SCORE;
-    const head = r.s >= 90 ? "מדהים! 🎉" : r.s >= 70 ? "כל הכבוד! 👏" : passed ? "יפה מאוד! 😊" : "התחלה טובה! 🌱";
+    const step = levelStep(r.s), to = clamp(level + step, 1, MAX_LEVEL);
+    const head = r.s >= 90 ? "מדהים! 🎉" : r.s >= 70 ? "כל הכבוד! 👏" : r.s >= PASS_SCORE ? "יפה מאוד! 😊" : "התחלה טובה! 🌱";
     let note = "";
-    if (passed && level === MAX_LEVEL) note = '<p class="record">🏆 עברתם את הרמה האחרונה!</p>';
-    else if (opened) note = `<p class="record">🔓 נפתחה רמה ${opened}!</p>`;
-    else if (!passed) note = `<p class="note">צריך ${PASS_SCORE} נקודות כדי לעבור – נסו שוב!</p>`;
-    else if (prevBest !== null && r.s > prevBest) note = '<p class="record">🏅 שיא אישי חדש!</p>';
+    if (step > 0 && level === MAX_LEVEL) note = '<p class="record">🏆 עברתם את הרמה האחרונה!</p>';
+    else if (step === 2 && to === level + 2) note = `<p class="record">🚀 ציון מושלם – קופצים ישר לרמה ${to}!</p>`;
+    else if (step > 0) note = `<p class="record">${opened ? "🔓" : "⬆️"} עוברים לרמה ${to}!</p>`;
+    else if (step === 0) note = `<p class="note">💪 ממשיכים להתאמן ברמה הזו – ב-${ADVANCE} עוברים הלאה</p>`;
+    else if (level > 1) note = `<p class="note">🌱 כדאי לחזק ברמה ${to} ואז לחזור</p>`;
+    else note = '<p class="note">🌱 כדאי להתאמן עוד – כל פעם זה ילך טוב יותר</p>';
+    if (prevBest !== null && r.s > prevBest && step <= 0) note += '<p class="record">🏅 שיא אישי חדש!</p>';
     const chips = [...stats.slice(0, 3), ["זמן", fmtTime(r.t)], [`נקודות (×${levelMult(level)})`, "+" + r.p]];
     const taskLine = allDone
       ? '<p class="taskdone">🏆 השלמתם את כל המשימות של היום!</p>'
       : newly.length ? `<p class="taskdone">✅ משימה הושלמה: ${esc(newly[0].text)}</p>` : "";
-    const canNext = passed && level < MAX_LEVEL;
+    const move = to !== level; // up after a good score, one down to practise after a hard one
     go(`
       <div class="result">
         <div class="res-score">
@@ -242,9 +245,9 @@
           <div class="stat-chips">${chips.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("")}</div>
           ${taskLine}
           ${rateRow(g.id)}
-          <div class="res-btns ${canNext ? "three" : ""}">
-            ${canNext ? `<button class="btn good" data-act="play" data-arg="${g.id}:${level + 1}">▶ לרמה ${level + 1}</button>` : ""}
-            <button class="btn ${canNext ? "secondary" : ""}" data-act="play" data-arg="${g.id}:${level}">🔄 ${passed ? "שוב" : "נסו שוב"}</button>
+          <div class="res-btns ${move ? "three" : ""}">
+            ${move ? `<button class="btn good" data-act="play" data-arg="${g.id}:${to}">${to > level ? "▶ לרמה" : "▼ לחזק ברמה"} ${to}</button>` : ""}
+            <button class="btn ${move ? "secondary" : ""}" data-act="play" data-arg="${g.id}:${level}">🔄 ${step > 0 ? "שוב" : step === 0 ? "עוד פעם ברמה " + level : "נסו שוב"}</button>
             <button class="btn secondary" data-act="game" data-arg="${g.id}">כל הרמות</button>
           </div>
           ${allDone ? '<button class="btn good slim" data-act="moreTasks">🎯 עוד משימות להיום</button>' : ""}

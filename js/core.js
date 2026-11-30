@@ -2,7 +2,7 @@
 "use strict";
 
 /** Bump this together with version.json on every release – installed apps compare it to show "update available". */
-const APP_VERSION = "3.5.0";
+const APP_VERSION = "3.6.0";
 
 // ---------- helpers ----------
 const $ = (s, r) => (r || document).querySelector(s);
@@ -80,6 +80,9 @@ const CATS = {
   daily:    { name: "יום־יום", icon: "🧭", color: "#8a5a14" }
 };
 const MAX_LEVEL = 30, PASS_SCORE = 50;
+/** how a score moves the player: 100 → two levels up, 80–99 → one up, 60–79 → practise the same level, below → suggest one down */
+const ADVANCE = 80, STAY = 60;
+const levelStep = (s) => (s >= 100 ? 2 : s >= ADVANCE ? 1 : s >= STAY ? 0 : -1);
 /** linear interpolation over levels 1..30 */
 const lerp = (a, b, l) => a + ((b - a) * (clamp(l, 1, MAX_LEVEL) - 1)) / (MAX_LEVEL - 1);
 const levelMult = (l) => Math.round((1 + (l - 1) * 0.1) * 10) / 10;
@@ -129,12 +132,20 @@ const Store = {
   data: { users: [], currentId: null, sound: true },
   load() {
     try { const s = localStorage.getItem(this.KEY); if (s) this.data = Object.assign(this.data, JSON.parse(s)); } catch (e) {}
+    // levels opened under the old rule (50 points opened the next level) stay open
+    let changed = false;
+    this.data.users.forEach((u) => {
+      if (u.lvlBase) return;
+      u.lvlBase = {}; changed = true;
+      new Set(u.results.map((r) => r.g)).forEach((g) => { const n = Levels.legacyUnlocked(u, g); if (n > 1) u.lvlBase[g] = n; });
+    });
+    if (changed) this.save();
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
   },
   save() { try { localStorage.setItem(this.KEY, JSON.stringify(this.data)); } catch (e) {} },
   user() { return this.data.users.find((u) => u.id === this.data.currentId) || null; },
   addUser(name, avatar) {
-    const u = { id: "u" + Date.now().toString(36) + rand(100, 999), name, avatar, created: Date.now(), results: [], daily: null, taskDays: [] };
+    const u = { id: "u" + Date.now().toString(36) + rand(100, 999), name, avatar, created: Date.now(), results: [], daily: null, taskDays: [], lvlBase: {} };
     this.data.users.push(u); this.data.currentId = u.id; this.save();
     return u;
   },
@@ -157,16 +168,32 @@ const Levels = {
     u.results.forEach((r) => { if (r.g === g && r.l >= 1 && r.l <= MAX_LEVEL && (b[r.l] === null || r.s > b[r.l])) b[r.l] = r.s; });
     return b;
   },
-  /** highest playable level: level n opens when level n-1 scored >= PASS_SCORE */
-  unlocked(u, g, bests) {
-    const b = bests || this.bests(u, g);
+  /** the old rule, kept only to carry over what players had opened: level n opened when level n-1 scored >= PASS_SCORE */
+  legacyUnlocked(u, g) {
+    const b = this.bests(u, g);
     let n = 1;
     while (n < MAX_LEVEL && b[n] !== null && b[n] >= PASS_SCORE) n++;
     return n;
   },
+  /** highest playable level: a score of 80 opens the next level, 100 opens the one after it too */
+  unlocked(u, g, bests) {
+    const b = bests || this.bests(u, g);
+    let n = Math.max(1, (u.lvlBase && u.lvlBase[g]) || 1);
+    b.forEach((s, l) => { if (s !== null) n = Math.max(n, l + levelStep(s)); });
+    return clamp(n, 1, MAX_LEVEL);
+  },
+  /** the level to play next, from the last game: up two, up one, the same, or one down to practise */
+  next(u, g) {
+    let last = null;
+    for (let i = u.results.length - 1; i >= 0; i--) if (u.results[i].g === g) { last = u.results[i]; break; }
+    if (!last) return this.unlocked(u, g);
+    return clamp(last.l + levelStep(last.s), 1, this.unlocked(u, g));
+  },
   passed(u, g, bests) {
     const b = bests || this.bests(u, g);
-    return b.filter((s) => s !== null && s >= PASS_SCORE).length;
+    // every level below the highest open one counts as done (also a level skipped after a perfect score)
+    const unl = this.unlocked(u, g, b);
+    return unl - 1 + (unl === MAX_LEVEL && b[MAX_LEVEL] !== null && b[MAX_LEVEL] >= ADVANCE ? 1 : 0);
   }
 };
 
@@ -257,7 +284,7 @@ const Daily = {
     const d = this.ensure(u), newly = [];
     d.tasks.forEach((t) => {
       if (t.done || t.game !== r.g) return;
-      const ok = t.kind === "play" || (t.kind === "score" && r.s >= t.target) || (t.kind === "level" && r.l >= t.level && r.s >= PASS_SCORE);
+      const ok = t.kind === "play" || (t.kind === "score" && r.s >= t.target) || (t.kind === "level" && r.l >= t.level && r.s >= ADVANCE);
       if (ok) { t.done = true; newly.push(t); }
     });
     let allDone = false;
